@@ -3,6 +3,12 @@ import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { inTauri, status } from "../lib/device";
+import {
+  applyBundle,
+  createBundle,
+  parseBundle,
+  type BundleOptions,
+} from "../lib/bundle";
 import { addLog } from "../lib/logs";
 import { resetSettings, settings } from "../lib/settings";
 import {
@@ -15,6 +21,7 @@ import {
   exportName,
   loadWidgetConfig,
   locked,
+  restoreControlDefaults,
   useDefaultConfig,
   widgetConfig,
 } from "../lib/widgets";
@@ -25,6 +32,18 @@ const fieldClass =
 const busy = ref(false);
 const notice = ref<string | null>(null);
 const exportError = ref<string | null>(null);
+const bundleNotice = ref<string | null>(null);
+const bundleError = ref<string | null>(null);
+const exportOptions = ref<BundleOptions>({
+  values: true,
+  configs: true,
+  widgets: true,
+});
+const importOptions = ref<BundleOptions>({
+  values: true,
+  configs: true,
+  widgets: true,
+});
 
 const isPreview = computed(() => configPath.value === "built-in preview");
 const canExport = computed(
@@ -143,6 +162,78 @@ async function exportCustomerBuild() {
 function resetDefaults() {
   resetSettings();
   addLog("info", "Settings reset to defaults");
+}
+
+function resetWidgetDefaults() {
+  restoreControlDefaults();
+  flash("Control values restored to defaults");
+}
+
+async function exportBundle() {
+  if (!inTauri) {
+    bundleError.value = "Export is only available in the desktop app.";
+    return;
+  }
+  bundleNotice.value = null;
+  bundleError.value = null;
+  busy.value = true;
+  try {
+    const bundle = await createBundle(exportOptions.value);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const target = await save({
+      title: "Export settings bundle",
+      defaultPath: `bias-controller-bundle-${stamp}.json`,
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (!target) return;
+    await invoke("write_text_file", {
+      path: target,
+      contents: JSON.stringify(bundle, null, 2),
+    });
+    addLog("info", `Bundle exported to ${target}`);
+    flash("Bundle exported");
+  } catch (err) {
+    bundleError.value = String(err);
+    addLog("error", `Bundle export failed: ${String(err)}`);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function importBundle() {
+  if (!inTauri) {
+    bundleError.value = "Import is only available in the desktop app.";
+    return;
+  }
+  bundleNotice.value = null;
+  bundleError.value = null;
+  busy.value = true;
+  try {
+    const picked = await open({
+      title: "Import settings bundle",
+      multiple: false,
+      directory: false,
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    const path = Array.isArray(picked) ? picked[0] : picked;
+    if (!path) return;
+    const contents = await invoke<string>("read_text_file", { path });
+    const result = await applyBundle(parseBundle(contents), importOptions.value);
+    if (result.errors.length > 0) {
+      bundleError.value = result.errors.join(" ");
+    } else {
+      bundleNotice.value = `Imported ${result.applied.join(", ") || "nothing"}${
+        result.skipped.length > 0
+          ? `; skipped ${result.skipped.join(", ")}`
+          : ""
+      }`;
+    }
+  } catch (err) {
+    bundleError.value = String(err);
+    addLog("error", `Bundle import failed: ${String(err)}`);
+  } finally {
+    busy.value = false;
+  }
 }
 </script>
 
@@ -410,15 +501,111 @@ function resetDefaults() {
       </div>
       <div class="flex justify-between text-sm">
         <span class="text-muted">Application</span>
-        <span class="text-ink">v0.7.0</span>
+        <span class="text-ink">v0.8.0</span>
       </div>
     </section>
 
-    <button
-      class="w-fit rounded-lg border border-line px-4 py-2 text-sm text-muted transition hover:border-line-strong hover:text-ink"
-      @click="resetDefaults"
-    >
-      Reset app settings
-    </button>
+    <!-- Export & import -->
+    <section class="space-y-3 rounded-2xl border border-line bg-panel p-5">
+      <div class="flex flex-col">
+        <span class="text-xs font-bold uppercase text-muted">Export & import</span>
+        <p class="text-xs text-faint">
+          Save or restore control values, app settings and the widget layout in
+          one JSON bundle.
+          <template v-if="locked">
+            In a customer build, values and settings can be imported; the
+            embedded widget layout can be exported but stays locked.
+          </template>
+        </p>
+      </div>
+
+      <div class="grid gap-3 md:grid-cols-2">
+        <div class="space-y-3 rounded-xl border border-line bg-field p-4">
+          <span class="text-sm font-semibold text-ink">Export bundle</span>
+          <div class="space-y-2 text-sm text-muted">
+            <label class="flex items-center gap-2">
+              <input
+                v-model="exportOptions.values"
+                type="checkbox"
+                class="h-4 w-4 rounded border-line-strong bg-field accent-accent"
+              />
+              Control values
+            </label>
+            <label class="flex items-center gap-2">
+              <input
+                v-model="exportOptions.configs"
+                type="checkbox"
+                class="h-4 w-4 rounded border-line-strong bg-field accent-accent"
+              />
+              App settings &amp; configs
+            </label>
+            <label class="flex items-center gap-2">
+              <input
+                v-model="exportOptions.widgets"
+                type="checkbox"
+                class="h-4 w-4 rounded border-line-strong bg-field accent-accent"
+              />
+              Widget layout
+            </label>
+          </div>
+          <button :class="actionClass" :disabled="busy" @click="exportBundle">
+            Export bundle…
+          </button>
+        </div>
+
+        <div class="space-y-3 rounded-xl border border-line bg-field p-4">
+          <span class="text-sm font-semibold text-ink">Import bundle</span>
+          <div class="space-y-2 text-sm text-muted">
+            <label class="flex items-center gap-2">
+              <input
+                v-model="importOptions.values"
+                type="checkbox"
+                class="h-4 w-4 rounded border-line-strong bg-field accent-accent"
+              />
+              Control values
+            </label>
+            <label class="flex items-center gap-2">
+              <input
+                v-model="importOptions.configs"
+                type="checkbox"
+                class="h-4 w-4 rounded border-line-strong bg-field accent-accent"
+              />
+              App settings &amp; configs
+            </label>
+            <label class="flex items-center gap-2">
+              <input
+                v-model="importOptions.widgets"
+                type="checkbox"
+                :disabled="locked"
+                class="h-4 w-4 rounded border-line-strong bg-field accent-accent disabled:opacity-40"
+              />
+              Widget layout
+              <span v-if="locked" class="text-xs text-faint">(locked)</span>
+            </label>
+          </div>
+          <button :class="actionClass" :disabled="busy" @click="importBundle">
+            Import bundle…
+          </button>
+        </div>
+      </div>
+
+      <p v-if="bundleNotice" class="text-xs text-success">{{ bundleNotice }}</p>
+      <p v-if="bundleError" class="text-xs text-danger">{{ bundleError }}</p>
+    </section>
+
+    <div class="flex flex-wrap gap-2">
+      <button
+        class="rounded-lg border border-line px-4 py-2 text-sm text-muted transition hover:border-line-strong hover:text-ink"
+        @click="resetWidgetDefaults"
+      >
+        Restore widget defaults
+      </button>
+      <button
+        class="w-fit rounded-lg border border-line px-4 py-2 text-sm text-muted transition hover:border-line-strong hover:text-ink"
+        @click="resetDefaults"
+      >
+        Reset app settings
+      </button>
+    </div>
   </div>
 </template>

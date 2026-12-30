@@ -221,6 +221,7 @@ label = "Bias output"
 kind = "toggle"
 target = "biasEnabled"
 description = "Master enable for the bias stage"
+default = false
 
 [[controls]]
 id = "bias_point"
@@ -229,6 +230,7 @@ kind = "select"
 target = "biasPoint"
 description = "Operating point of the bias loop"
 options = ["QUAD+", "QUAD-", "MAX", "NULL"]
+default = "NULL"
 
 [[controls]]
 id = "dither_amp"
@@ -239,6 +241,7 @@ unit = "V"
 description = "Peak-to-peak dither amplitude"
 range = { min = 0, max = 10, step = 0.01 }
 presets = [0, 0.5, 1, 5]
+default = 0
 
 [[controls]]
 id = "dither_freq"
@@ -249,6 +252,7 @@ unit = "Hz"
 description = "Dither tone frequency"
 range = { min = 1, max = 5000, step = 1 }
 presets = [10, 100, 1000, 2500]
+default = 1000
 
 [[controls]]
 id = "mode"
@@ -257,6 +261,7 @@ kind = "select"
 target = "mode"
 description = "Mode code passed through to the MCU"
 options = ["0", "1", "2", "3"]
+default = "0"
 
 [[controls]]
 id = "gain"
@@ -267,6 +272,7 @@ unit = "×"
 description = "Error amplifier gain"
 range = { min = 0, max = 4, step = 0.05 }
 presets = [0.5, 1, 2]
+default = 1
 
 [[controls]]
 id = "offset"
@@ -277,3 +283,4 @@ unit = "V"
 description = "Fine trim added to the bias setpoint"
 range = { min = -5, max = 5, step = 0.1 }
 presets = [-1, 0, 1]
+default = 0

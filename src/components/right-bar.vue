@@ -14,7 +14,7 @@ import {
 } from "../lib/device";
 import { settings } from "../lib/settings";
 import { rxTotals } from "../lib/packets";
-import { widgetConfig } from "../lib/widgets";
+import { restoreControlDefaults, widgetConfig } from "../lib/widgets";
 
 const baud = ref(settings.selectedBaud ?? settings.defaultBaud);
 const busy = ref(false);
@@ -75,9 +75,19 @@ const fieldClass =
   <div class="flex h-full min-w-80 flex-col gap-3 overflow-y-auto px-3 py-3">
     <div class="flex items-baseline justify-between">
       <span class="text-2xl font-semibold text-ink">Control</span>
-      <span class="text-[10px] uppercase tracking-wide text-faint">
-        {{ widgetConfig.controls.length }} widgets
-      </span>
+      <div class="flex items-center gap-2">
+        <span class="text-[10px] uppercase tracking-wide text-faint">
+          {{ widgetConfig.controls.length }} widgets
+        </span>
+        <button
+          class="rounded px-1 text-muted transition hover:text-ink"
+          title="Restore control defaults"
+          aria-label="Restore control defaults"
+          @click="restoreControlDefaults"
+        >
+          ↺
+        </button>
+      </div>
     </div>
 
     <!-- Serial link -->

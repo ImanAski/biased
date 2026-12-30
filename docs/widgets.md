@@ -300,6 +300,7 @@ and clamped to 0–255.
 | `options`     | array   | `[]`     | `select` only; at least one option.                            |
 | `range`       | table   | none     | Required for `range`, `stepper`, `knob`: `{ min, max, step }`. |
 | `presets`     | array   | `[]`     | Optional quick-set buttons for `range`, `stepper`, `knob`.     |
+| `default`     | bool / string / number | none | Initial control value shipped with this layout.               |
 | `sendOnChange`| boolean | `false`  | Send the command snapshot whenever this control changes.       |
 
 A control target may appear **only once** in a layout, so two widgets cannot
@@ -346,6 +347,15 @@ ignored by the other kinds.
 Every preset must lie inside the control range. For a `mode` control presets
 must be integers from 0 to 255. Presets are available on `range`, `stepper` and
 `knob` only.
+
+**Defaults.** `default` sets the value a control starts with when the layout is
+loaded, including in a configuration-locked customer build. It must be a boolean
+for `toggle`/`segmented`, one of `options` for `select`, and a number inside
+`range` for `range`/`stepper`/`knob` (an integer 0–255 for `mode`). When omitted,
+the built-in fallback for that target is used. User edits are saved locally and
+override the layout's defaults across restarts; **Restore widget defaults**
+(Control panel ↺ or *Settings*) clears those overrides and reapplies the
+embedded defaults.
 
 ## Complete example
 
@@ -516,6 +526,7 @@ target = "offset"
 unit = "V"
 range = { min = -5, max = 5, step = 0.1 }
 presets = [-1, 0, 1]
+default = 0
 description = "Fine trim added to the bias setpoint"
 ```
 
@@ -606,6 +617,8 @@ empty. A TOML syntax error is reported on its own. The most common rules:
 - Numeric kinds need a `range` with finite `min < max` and `step > 0`.
 - At most 8 presets, all inside the range; `mode` presets must be integers
   from 0 to 255.
+- `default` must match the control kind (boolean, one of `options`, or a number
+  inside the range; `mode` defaults are integers 0–255).
 - Plot and monitor `digits` 0–8; `history` 8–600 (default 90 for plots, 60 for
   monitors); monitor `segments` 5–40.
 - Plot and monitor `scale` and `multiply` must be finite, non-zero numbers

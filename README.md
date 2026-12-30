@@ -123,7 +123,7 @@ different transforms.
 
 ### Controls
 
-Controls update the command snapshot that is sent when the user clicks **Send command**. Set `sendOnChange = true` on a control to send that snapshot automatically whenever its value changes. Control values and the Control panel's port/baud selection are saved locally on change and restored on the next launch (the restored snapshot is also pushed to the backend at startup).
+Controls update the command snapshot that is sent when the user clicks **Send command**. Set `sendOnChange = true` on a control to send that snapshot automatically whenever its value changes. A control's `default` sets its initial value (also when embedded in a customer build); user edits are saved locally and override those defaults after a restart. **Restore widget defaults** (Control panel ↺ or *Settings*) clears the saved overrides. The Control panel's port/baud selection is saved locally too.
 
 ```toml
 [[controls]]
@@ -135,6 +135,7 @@ unit = "V"
 description = "Peak-to-peak dither amplitude"
 range = { min = 0, max = 10, step = 0.01 }
 presets = [0, 0.5, 1, 5]    # optional quick-set buttons
+default = 0                 # initial value shipped with the layout
 sendOnChange = true         # send the snapshot on every change (default false)
 ```
 
@@ -171,7 +172,18 @@ In a customer build:
   directly;
 - the Packet Lab page and its packet commands are unavailable;
 - the webview's right-click context menu and other secondary-click actions are disabled;
+- the layout's `default` control values are used until the user changes them, and those user values persist across restarts or are cleared with **Restore widget defaults**;
+- values and settings can be exported/imported as a bundle, while the embedded widget layout can be exported for reference but cannot be replaced;
 - the status is shown as **configuration locked** in the side bar and Settings.
+
+### Export & import bundle
+
+*Settings → Export & import* writes a single JSON bundle with optional sections
+for control `values`, app settings/`configs` and the `widgets` layout TOML.
+Import applies only the checked sections: control values and app settings work
+in every build, while widget layouts are only installed in editable builds and
+stay locked in customer builds. A failed layout import keeps the last good
+layout active.
 
 The layout is validated before export, so a broken file cannot be shipped. The
 copy targets the current operating system, which means the production app must

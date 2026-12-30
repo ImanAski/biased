@@ -307,6 +307,8 @@ pub struct ControlWidget {
     pub options: Vec<String>,
     pub presets: Vec<f64>,
     pub range: Option<NumberRange>,
+    /// Initial value shipped with the layout, overridden by user edits.
+    pub default: Option<toml::Value>,
     /// Send the command snapshot immediately whenever this control changes.
     pub send_on_change: bool,
 }
@@ -504,6 +506,8 @@ struct RawControl {
     presets: Vec<f64>,
     #[serde(default)]
     range: Option<RawRange>,
+    #[serde(default)]
+    default: Option<toml::Value>,
     #[serde(default)]
     send_on_change: bool,
 }
@@ -899,6 +903,51 @@ pub fn parse(input: &str) -> Result<WidgetConfig, Vec<String>> {
             }
         }
 
+        if let Some(default) = &raw.default {
+            match raw.kind {
+                ControlKind::Toggle | ControlKind::Segmented => {
+                    if !matches!(default, toml::Value::Boolean(_)) {
+                        errors.push(format!("`{id}`: default must be a boolean"));
+                    }
+                }
+                ControlKind::Select => match default.as_str() {
+                    Some(text) if raw.options.iter().any(|option| option == text) => {}
+                    Some(text) => errors.push(format!(
+                        "`{id}`: default {text:?} is not one of the options"
+                    )),
+                    None => errors.push(format!("`{id}`: default must be a string option")),
+                },
+                ControlKind::Range | ControlKind::Stepper | ControlKind::Knob => {
+                    let number = match default {
+                        toml::Value::Integer(value) => Some(*value as f64),
+                        toml::Value::Float(value) if value.is_finite() => Some(*value),
+                        _ => {
+                            errors.push(format!("`{id}`: default must be a finite number"));
+                            None
+                        }
+                    };
+                    if let Some(number) = number {
+                        if target == "mode"
+                            && (number.fract() != 0.0 || !(0.0..=255.0).contains(&number))
+                        {
+                            errors.push(format!(
+                                "`{id}`: mode default must be an integer from 0 to 255"
+                            ));
+                        }
+                        if let Some(range) = range {
+                            let min = range.min.min(range.max);
+                            let max = range.min.max(range.max);
+                            if number < min || number > max {
+                                errors.push(format!(
+                                    "`{id}`: default {number} is outside the control range {min}…{max}"
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         controls.push(ControlWidget {
             label: raw
                 .label
@@ -913,6 +962,7 @@ pub fn parse(input: &str) -> Result<WidgetConfig, Vec<String>> {
             options: raw.options,
             presets: raw.presets,
             range,
+            default: raw.default,
             send_on_change: raw.send_on_change,
         });
     }
@@ -1117,6 +1167,76 @@ mod tests {
                 .iter()
                 .any(|error| error.contains("segmented") && error.contains("biasEnabled"))
         );
+    }
+
+    #[test]
+    fn parses_control_defaults() {
+        let config = parse(
+            r#"
+            [[controls]]
+            id = "bias"
+            kind = "toggle"
+            target = "biasEnabled"
+            default = true
+
+            [[controls]]
+            id = "point"
+            kind = "select"
+            target = "biasPoint"
+            options = ["QUAD+", "NULL"]
+            default = "QUAD+"
+
+            [[controls]]
+            id = "gain"
+            kind = "knob"
+            target = "gain"
+            range = { min = 0, max = 4, step = 0.05 }
+            default = 1.5
+            "#,
+        )
+        .expect("layout must be valid");
+
+        assert_eq!(config.controls[0].default, Some(toml::Value::Boolean(true)));
+        assert_eq!(
+            config.controls[1].default,
+            Some(toml::Value::String("QUAD+".into()))
+        );
+        assert_eq!(
+            config.controls[2].default,
+            Some(toml::Value::Float(1.5))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_control_defaults() {
+        let errors = parse(
+            r#"
+            [[controls]]
+            id = "bias"
+            kind = "toggle"
+            target = "biasEnabled"
+            default = 1
+
+            [[controls]]
+            id = "point"
+            kind = "select"
+            target = "biasPoint"
+            options = ["QUAD+", "NULL"]
+            default = "MAX"
+
+            [[controls]]
+            id = "gain"
+            kind = "range"
+            target = "gain"
+            range = { min = 0, max = 4, step = 0.05 }
+            default = 20
+            "#,
+        )
+        .unwrap_err();
+
+        assert!(errors.iter().any(|error| error.contains("default must be a boolean")));
+        assert!(errors.iter().any(|error| error.contains("not one of the options")));
+        assert!(errors.iter().any(|error| error.contains("outside the control range")));
     }
 
     #[test]

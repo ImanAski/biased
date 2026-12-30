@@ -36,7 +36,7 @@ function defaults(): AppSettings {
   return { ...DEFAULTS };
 }
 
-function isWireFormat(value: unknown): value is WireFormat {
+export function isWireFormat(value: unknown): value is WireFormat {
   return value === "text" || value === "binary";
 }
 

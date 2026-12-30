@@ -1,7 +1,18 @@
 import { reactive, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { inTauri, sendStateNow, state, telemetry } from "./device";
+import {
+  DEFAULT_STATE,
+  hasSavedState,
+  inTauri,
+  persistState,
+  resetStateValues,
+  sendStateNow,
+  state,
+  telemetry,
+  type DeviceState,
+} from "./device";
 import { addLog } from "./logs";
+import { BIAS_POINTS, type BiasPoint } from "./metrics";
 
 /* -------------------------------------------------------------------------- */
 /* Types (mirrors src-tauri/src/config.rs)                                    */
@@ -118,6 +129,8 @@ export interface ControlWidget {
   /** Quick-set values shown under range and stepper controls. */
   presets: number[];
   range: NumberRange | null;
+  /** Value shipped with the layout; null falls back to the built-in default. */
+  default: boolean | string | number | null;
   /** Send the command snapshot immediately whenever this control changes. */
   sendOnChange: boolean;
 }
@@ -377,6 +390,7 @@ function fallbackConfig(): WidgetConfig {
         options: [],
         presets: [],
         range: null,
+        default: false,
       },
       {
         id: "bias_point",
@@ -389,6 +403,7 @@ function fallbackConfig(): WidgetConfig {
         options: ["QUAD+", "QUAD-", "MAX", "NULL"],
         presets: [],
         range: null,
+        default: "NULL",
       },
       {
         id: "dither_amp",
@@ -401,6 +416,7 @@ function fallbackConfig(): WidgetConfig {
         options: [],
         presets: [0, 0.5, 1, 5],
         range: { min: 0, max: 10, step: 0.01 },
+        default: 0,
       },
       {
         id: "dither_freq",
@@ -413,6 +429,7 @@ function fallbackConfig(): WidgetConfig {
         options: [],
         presets: [10, 100, 1000, 2500],
         range: { min: 1, max: 5000, step: 1 },
+        default: 1000,
       },
       {
         id: "mode",
@@ -425,6 +442,7 @@ function fallbackConfig(): WidgetConfig {
         options: ["0", "1", "2", "3"],
         presets: [],
         range: null,
+        default: "0",
       },
       {
         id: "gain",
@@ -437,6 +455,7 @@ function fallbackConfig(): WidgetConfig {
         options: [],
         presets: [0.5, 1, 2],
         range: { min: 0, max: 4, step: 0.05 },
+        default: 1,
       },
       {
         id: "offset",
@@ -449,6 +468,7 @@ function fallbackConfig(): WidgetConfig {
         options: [],
         presets: [-1, 0, 1],
         range: { min: -5, max: 5, step: 0.1 },
+        default: 0,
       },
     ],
   };
@@ -499,6 +519,45 @@ function rememberPath(path: string | null) {
 /* Loading                                                                   */
 /* -------------------------------------------------------------------------- */
 
+function applyConfigEnvelope(
+  envelope: WidgetConfigEnvelope,
+  options: { quiet?: boolean; remember?: boolean } = {},
+): boolean {
+  configPath.value = envelope.path;
+  configErrors.value = envelope.errors;
+
+  if (!envelope.config) {
+    if (!options.quiet) {
+      addLog(
+        "error",
+        `Widget config rejected: ${envelope.errors[0] ?? "unknown error"}`,
+      );
+    }
+    return false;
+  }
+
+  const config = envelope.config;
+  widgetConfig.title = config.title;
+  widgetConfig.plots = config.plots;
+  widgetConfig.monitors = config.monitors;
+  widgetConfig.controls = config.controls;
+
+  if (options.remember && !locked.value) rememberPath(envelope.path);
+
+  // A layout's `default` values apply until the user changes a control.
+  if (!hasSavedState()) {
+    resetStateValues(defaultStateFromConfig(widgetConfig));
+  }
+
+  if (!options.quiet) {
+    addLog(
+      "info",
+      `Widget layout loaded: ${config.plots.length} plots, ${config.monitors.length} monitors, ${config.controls.length} controls`,
+    );
+  }
+  return true;
+}
+
 export async function loadWidgetConfig(
   path?: string | null,
   options: { quiet?: boolean } = {},
@@ -506,6 +565,9 @@ export async function loadWidgetConfig(
   if (!inTauri) {
     configPath.value = "built-in preview";
     configErrors.value = [];
+    if (!hasSavedState()) {
+      resetStateValues(defaultStateFromConfig(widgetConfig));
+    }
     return true;
   }
 
@@ -514,34 +576,10 @@ export async function loadWidgetConfig(
     const envelope = await invoke<WidgetConfigEnvelope>("load_widget_config", {
       path: path ?? null,
     });
-
-    configPath.value = envelope.path;
-    configErrors.value = envelope.errors;
-
-    if (!envelope.config) {
-      if (!options.quiet) {
-        addLog(
-          "error",
-          `Widget config rejected: ${envelope.errors[0] ?? "unknown error"}`,
-        );
-      }
-      return false;
-    }
-
-    widgetConfig.title = envelope.config.title;
-    widgetConfig.plots = envelope.config.plots;
-    widgetConfig.monitors = envelope.config.monitors;
-    widgetConfig.controls = envelope.config.controls;
-
-    if (path && !locked.value) rememberPath(envelope.path);
-
-    if (!options.quiet) {
-      addLog(
-        "info",
-        `Widget layout loaded: ${envelope.config.plots.length} plots, ${envelope.config.monitors.length} monitors, ${envelope.config.controls.length} controls`,
-      );
-    }
-    return true;
+    return applyConfigEnvelope(envelope, {
+      quiet: options.quiet,
+      remember: Boolean(path),
+    });
   } catch (err) {
     configErrors.value = [String(err)];
     if (!options.quiet) {
@@ -551,6 +589,88 @@ export async function loadWidgetConfig(
   } finally {
     configLoading.value = false;
   }
+}
+
+/** Raw TOML text of the active layout, for backup bundles. */
+export async function getActiveWidgetToml(): Promise<string | null> {
+  if (!inTauri) return null;
+  try {
+    const activePath =
+      configPath.value === "built-in preview" ||
+      configPath.value === "embedded configuration"
+        ? null
+        : configPath.value;
+    return await invoke<string>("get_active_widget_toml", { path: activePath });
+  } catch (err) {
+    addLog("error", `Widget layout export failed: ${String(err)}`);
+    return null;
+  }
+}
+
+/** Validate and install a layout from an imported bundle (editor builds only). */
+export async function importWidgetToml(text: string): Promise<boolean> {
+  if (!inTauri || locked.value) return false;
+  configLoading.value = true;
+  try {
+    const envelope = await invoke<WidgetConfigEnvelope>(
+      "save_widget_config_text",
+      { text },
+    );
+    if (!applyConfigEnvelope(envelope)) return false;
+    rememberPath(null);
+    return true;
+  } catch (err) {
+    configErrors.value = [String(err)];
+    addLog("error", `Widget layout import failed: ${String(err)}`);
+    return false;
+  } finally {
+    configLoading.value = false;
+  }
+}
+
+/** Build the initial control snapshot from a layout's `default` fields. */
+export function defaultStateFromConfig(config: WidgetConfig): DeviceState {
+  const values: DeviceState = { ...DEFAULT_STATE };
+  for (const control of config.controls) {
+    if (control.default === null || control.default === undefined) continue;
+    switch (control.target) {
+      case "biasEnabled":
+        values.biasEnabled = Boolean(control.default);
+        break;
+      case "biasPoint": {
+        const point = String(control.default);
+        if (BIAS_POINTS.includes(point as BiasPoint)) {
+          values.biasPoint = point as BiasPoint;
+        }
+        break;
+      }
+      case "ditherAmp":
+        values.ditherAmp = clampToControl(control, Number(control.default));
+        break;
+      case "ditherFreq":
+        values.ditherFreq = clampToControl(control, Number(control.default));
+        break;
+      case "mode":
+        values.mode = Math.max(
+          0,
+          Math.min(255, Math.round(clampToControl(control, Number(control.default)))),
+        );
+        break;
+      case "gain":
+        values.gain = clampToControl(control, Number(control.default));
+        break;
+      case "offset":
+        values.offset = clampToControl(control, Number(control.default));
+        break;
+    }
+  }
+  return values;
+}
+
+/** Discard user overrides and return controls to the active layout's defaults. */
+export function restoreControlDefaults() {
+  resetStateValues(defaultStateFromConfig(widgetConfig));
+  addLog("info", "Control values restored to layout defaults");
 }
 
 /** Load the remembered file, falling back to the seeded default. */
@@ -757,8 +877,9 @@ export function setControlValue(
       state.offset = clampToControl(control, Number(value));
       break;
   }
-  if (control.sendOnChange && controlValue(control) !== before) {
-    scheduleSendOnChange();
+  if (controlValue(control) !== before) {
+    persistState();
+    if (control.sendOnChange) scheduleSendOnChange();
   }
 }
 

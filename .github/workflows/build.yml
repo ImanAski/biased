@@ -83,7 +83,18 @@ jobs:
           releaseBody: |
             Desktop bias controller for the MCU-04 bias stage.
 
-            - TOML layouts with configurable plots (source, scale/offset,
+            ### New in v0.8.0
+            - `default` values on `[[controls]]` in `widgets.toml`, embedded in
+              customer builds; user edits override them and persist across restarts
+              (with **Restore widget defaults** to clear overrides)
+            - Persisted right sidebar port/baud selections and control snapshot,
+              pushed to the backend on startup
+            - Combined JSON bundle export/import for control values, app settings
+              and widget layouts; the embedded layout stays locked in customer builds
+            - Right-click and secondary-click menus disabled in customer builds
+
+            ### Features
+            - TOML layouts with configurable plots (source, scale/multiply/offset,
               fixed range and reference lines) and bar, gauge, sparkline, LED,
               tile and meter monitors, plus toggle, segmented, select, range,
               stepper and knob controls

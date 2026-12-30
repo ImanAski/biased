@@ -1313,6 +1313,29 @@ fn default_widget_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Parse a layout and mirror its protocol settings into the active manager.
+fn apply_config_text(
+    source: &str,
+    path: String,
+    manager: &State<'_, SerialManager>,
+) -> WidgetConfigEnvelope {
+    match config::parse(source) {
+        Ok(config) => {
+            manager.lock().protocol_cfg = config.protocol.clone();
+            WidgetConfigEnvelope {
+                path,
+                config: Some(config),
+                errors: Vec::new(),
+            }
+        }
+        Err(errors) => WidgetConfigEnvelope {
+            path,
+            config: None,
+            errors,
+        },
+    }
+}
+
 /// Load a widget layout from `path`, or from the app config directory when no
 /// path is supplied. The default file is created on first use.
 ///
@@ -1328,21 +1351,7 @@ fn load_widget_config(
     if lock.locked {
         let source = lock.source.clone();
         return Ok(match lock.config.as_deref() {
-            Some(text) => match config::parse(text) {
-                Ok(config) => {
-                    manager.lock().protocol_cfg = config.protocol.clone();
-                    WidgetConfigEnvelope {
-                        path: source,
-                        config: Some(config),
-                        errors: Vec::new(),
-                    }
-                }
-                Err(errors) => WidgetConfigEnvelope {
-                    path: source,
-                    config: None,
-                    errors,
-                },
-            },
+            Some(text) => apply_config_text(text, source, &manager),
             None => WidgetConfigEnvelope {
                 path: source,
                 config: None,
@@ -1362,22 +1371,61 @@ fn load_widget_config(
 
     let source =
         fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    Ok(apply_config_text(
+        &source,
+        path.display().to_string(),
+        &manager,
+    ))
+}
 
-    match config::parse(&source) {
-        Ok(config) => {
-            manager.lock().protocol_cfg = config.protocol.clone();
-            Ok(WidgetConfigEnvelope {
-                path: path.display().to_string(),
-                config: Some(config),
-                errors: Vec::new(),
-            })
-        }
-        Err(errors) => Ok(WidgetConfigEnvelope {
+/// Raw TOML of the active layout: embedded in customer builds, from disk otherwise.
+#[tauri::command]
+fn get_active_widget_toml(
+    path: Option<String>,
+    app: AppHandle,
+    lock: State<'_, BuildLock>,
+) -> Result<String, String> {
+    if lock.locked {
+        return lock.config.clone().ok_or_else(|| {
+            lock.error
+                .clone()
+                .unwrap_or_else(|| "embedded configuration is unavailable".into())
+        });
+    }
+
+    let path = match path.map(|value| value.trim().to_string()) {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => default_widget_path(&app)?,
+    };
+    fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))
+}
+
+/// Validate and save a layout from a bundle as the app's default `widgets.toml`.
+/// Refused in configuration-locked builds.
+#[tauri::command]
+fn save_widget_config_text(
+    text: String,
+    app: AppHandle,
+    manager: State<'_, SerialManager>,
+    lock: State<'_, BuildLock>,
+) -> Result<WidgetConfigEnvelope, String> {
+    if lock.locked {
+        return Err("Widget layout cannot be replaced in a customer build.".into());
+    }
+    let path = default_widget_path(&app)?;
+    if let Err(errors) = config::parse(&text) {
+        return Ok(WidgetConfigEnvelope {
             path: path.display().to_string(),
             config: None,
             errors,
-        }),
+        });
     }
+    fs::write(&path, &text).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    Ok(apply_config_text(
+        &text,
+        path.display().to_string(),
+        &manager,
+    ))
 }
 
 #[tauri::command]
@@ -1771,6 +1819,8 @@ pub fn run() {
             write_text_file,
             read_text_file,
             load_widget_config,
+            save_widget_config_text,
+            get_active_widget_toml,
             get_build_info,
             export_locked_build,
             send_packet,

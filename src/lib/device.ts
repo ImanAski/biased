@@ -109,7 +109,8 @@ export const inTauri =
 
 const STATE_STORAGE_KEY = "bias-controller.device-state";
 
-const DEFAULT_STATE: DeviceState = {
+/** Built-in fallback when a layout does not specify control defaults. */
+export const DEFAULT_STATE: DeviceState = {
   biasEnabled: false,
   biasPoint: "NULL",
   ditherAmp: 0,
@@ -119,52 +120,103 @@ const DEFAULT_STATE: DeviceState = {
   offset: 0,
 };
 
-function loadState(): DeviceState {
-  const base = { ...DEFAULT_STATE };
-  if (typeof localStorage === "undefined") return base;
+/** Parse and validate a saved or imported control snapshot. Returns null when unusable. */
+export function parseStateValues(value: unknown): DeviceState | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Partial<DeviceState>;
+  const parsed: DeviceState = { ...DEFAULT_STATE };
+
+  if (typeof raw.biasEnabled === "boolean") {
+    parsed.biasEnabled = raw.biasEnabled;
+  }
+  if (BIAS_POINTS.includes(raw.biasPoint as BiasPoint)) {
+    parsed.biasPoint = raw.biasPoint as BiasPoint;
+  }
+  for (const key of ["ditherAmp", "ditherFreq", "gain", "offset"] as const) {
+    const field = raw[key];
+    if (typeof field === "number" && Number.isFinite(field)) {
+      parsed[key] = field;
+    }
+  }
+  if (
+    typeof raw.mode === "number" &&
+    Number.isFinite(raw.mode) &&
+    raw.mode >= 0 &&
+    raw.mode <= 255
+  ) {
+    parsed.mode = Math.round(raw.mode);
+  }
+  return parsed;
+}
+
+function loadState(): { values: DeviceState; saved: boolean } {
+  if (typeof localStorage === "undefined") {
+    return { values: { ...DEFAULT_STATE }, saved: false };
+  }
 
   try {
     const raw = localStorage.getItem(STATE_STORAGE_KEY);
-    if (!raw) return base;
-
-    const parsed = JSON.parse(raw) as Partial<DeviceState>;
-    if (typeof parsed.biasEnabled === "boolean") {
-      base.biasEnabled = parsed.biasEnabled;
-    }
-    if (BIAS_POINTS.includes(parsed.biasPoint as BiasPoint)) {
-      base.biasPoint = parsed.biasPoint as BiasPoint;
-    }
-    for (const key of ["ditherAmp", "ditherFreq", "gain", "offset"] as const) {
-      const value = parsed[key];
-      if (typeof value === "number" && Number.isFinite(value)) {
-        base[key] = value;
-      }
-    }
-    if (
-      typeof parsed.mode === "number" &&
-      Number.isFinite(parsed.mode) &&
-      parsed.mode >= 0 &&
-      parsed.mode <= 255
-    ) {
-      base.mode = Math.round(parsed.mode);
-    }
-    return base;
+    if (!raw) return { values: { ...DEFAULT_STATE }, saved: false };
+    const parsed = parseStateValues(JSON.parse(raw));
+    return parsed
+      ? { values: parsed, saved: true }
+      : { values: { ...DEFAULT_STATE }, saved: false };
   } catch {
-    return base;
+    return { values: { ...DEFAULT_STATE }, saved: false };
   }
 }
 
-function saveState(value: DeviceState) {
+const initial = loadState();
+let hasUserOverrides = initial.saved;
+
+/** True when the user has saved control values that override the layout defaults. */
+export function hasSavedState(): boolean {
+  return hasUserOverrides;
+}
+
+export function stateSnapshot(): DeviceState {
+  return {
+    biasEnabled: state.biasEnabled,
+    biasPoint: state.biasPoint,
+    ditherAmp: state.ditherAmp,
+    ditherFreq: state.ditherFreq,
+    mode: state.mode,
+    gain: state.gain,
+    offset: state.offset,
+  };
+}
+
+/** Save user-chosen control values so they survive a restart. */
+export function persistState() {
+  hasUserOverrides = true;
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(value));
+    localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(stateSnapshot()));
   } catch {
     // Storage can be unavailable; controls still work for this session.
   }
 }
 
-/** Editable state. Mutate fields directly; changes are saved and pushed to the backend. */
-export const state = reactive<DeviceState>(loadState());
+/** Apply values without marking them as user overrides (for defaults/reset). */
+export function resetStateValues(values: DeviceState) {
+  Object.assign(state, values);
+  hasUserOverrides = false;
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.removeItem(STATE_STORAGE_KEY);
+  } catch {
+    // Storage can be unavailable; controls still work for this session.
+  }
+}
+
+/** Apply imported values and remember them as user overrides. */
+export function applyStateValues(values: DeviceState) {
+  Object.assign(state, values);
+  persistState();
+}
+
+/** Editable state. User edits are saved; changes are pushed to the backend. */
+export const state = reactive<DeviceState>(initial.values);
 
 /** Monitored values received from the MCU (read-only in the UI). */
 export const telemetry = reactive<Telemetry>({
@@ -220,7 +272,7 @@ let lastPushError: string | null = null;
 async function pushState(quiet = false): Promise<boolean> {
   if (!inTauri) return false;
   try {
-    await invoke("set_state", { state: snapshot() });
+    await invoke("set_state", { state: stateSnapshot() });
     uiError.value = null;
     lastPushError = null;
     return true;
@@ -244,31 +296,12 @@ function schedulePush() {
   }, 30);
 }
 
-function snapshot(): DeviceState {
-  return {
-    biasEnabled: state.biasEnabled,
-    biasPoint: state.biasPoint,
-    ditherAmp: state.ditherAmp,
-    ditherFreq: state.ditherFreq,
-    mode: state.mode,
-    gain: state.gain,
-    offset: state.offset,
-  };
-}
-
 export async function initDevice() {
   if (initialized) return;
   initialized = true;
 
   addLog("info", "Application ready");
-  watch(
-    state,
-    (value) => {
-      saveState(value);
-      schedulePush();
-    },
-    { deep: true },
-  );
+  watch(state, schedulePush, { deep: true });
   watch(
     () => settings.wireFormat,
     (format) => {
