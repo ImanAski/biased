@@ -1,7 +1,7 @@
 import { reactive, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BiasPoint } from "./metrics";
+import { BIAS_POINTS, type BiasPoint } from "./metrics";
 import { addLog } from "./logs";
 import { settings, type WireFormat } from "./settings";
 
@@ -107,8 +107,9 @@ export type TelemetrySample = Partial<
 export const inTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-/** Editable state. Mutate fields directly; changes are pushed to the backend. */
-export const state = reactive<DeviceState>({
+const STATE_STORAGE_KEY = "bias-controller.device-state";
+
+const DEFAULT_STATE: DeviceState = {
   biasEnabled: false,
   biasPoint: "NULL",
   ditherAmp: 0,
@@ -116,7 +117,54 @@ export const state = reactive<DeviceState>({
   mode: 0,
   gain: 1,
   offset: 0,
-});
+};
+
+function loadState(): DeviceState {
+  const base = { ...DEFAULT_STATE };
+  if (typeof localStorage === "undefined") return base;
+
+  try {
+    const raw = localStorage.getItem(STATE_STORAGE_KEY);
+    if (!raw) return base;
+
+    const parsed = JSON.parse(raw) as Partial<DeviceState>;
+    if (typeof parsed.biasEnabled === "boolean") {
+      base.biasEnabled = parsed.biasEnabled;
+    }
+    if (BIAS_POINTS.includes(parsed.biasPoint as BiasPoint)) {
+      base.biasPoint = parsed.biasPoint as BiasPoint;
+    }
+    for (const key of ["ditherAmp", "ditherFreq", "gain", "offset"] as const) {
+      const value = parsed[key];
+      if (typeof value === "number" && Number.isFinite(value)) {
+        base[key] = value;
+      }
+    }
+    if (
+      typeof parsed.mode === "number" &&
+      Number.isFinite(parsed.mode) &&
+      parsed.mode >= 0 &&
+      parsed.mode <= 255
+    ) {
+      base.mode = Math.round(parsed.mode);
+    }
+    return base;
+  } catch {
+    return base;
+  }
+}
+
+function saveState(value: DeviceState) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(value));
+  } catch {
+    // Storage can be unavailable; controls still work for this session.
+  }
+}
+
+/** Editable state. Mutate fields directly; changes are saved and pushed to the backend. */
+export const state = reactive<DeviceState>(loadState());
 
 /** Monitored values received from the MCU (read-only in the UI). */
 export const telemetry = reactive<Telemetry>({
@@ -169,7 +217,7 @@ let initialized = false;
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let lastPushError: string | null = null;
 
-async function pushState(): Promise<boolean> {
+async function pushState(quiet = false): Promise<boolean> {
   if (!inTauri) return false;
   try {
     await invoke("set_state", { state: snapshot() });
@@ -177,10 +225,11 @@ async function pushState(): Promise<boolean> {
     lastPushError = null;
     return true;
   } catch (err) {
-    uiError.value = String(err);
-    if (lastPushError !== uiError.value) {
-      lastPushError = uiError.value;
-      addLog("error", `State push failed: ${uiError.value}`);
+    const message = String(err);
+    if (!quiet) uiError.value = message;
+    if (lastPushError !== message) {
+      lastPushError = message;
+      if (!quiet) addLog("error", `State push failed: ${message}`);
     }
     return false;
   }
@@ -212,7 +261,14 @@ export async function initDevice() {
   initialized = true;
 
   addLog("info", "Application ready");
-  watch(state, schedulePush, { deep: true });
+  watch(
+    state,
+    (value) => {
+      saveState(value);
+      schedulePush();
+    },
+    { deep: true },
+  );
   watch(
     () => settings.wireFormat,
     (format) => {
@@ -273,7 +329,10 @@ export async function initDevice() {
     }
   });
 
+  // The backend starts from default values, so mirror any restored control
+  // snapshot before the first command frame is built.
   await Promise.all([refreshStatus(), refreshPorts(), syncWireFormat()]);
+  await pushState(true);
 }
 
 export async function refreshStatus() {

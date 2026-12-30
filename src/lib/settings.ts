@@ -6,11 +6,16 @@ export type WireFormat = "text" | "binary";
  * Persisted app preferences.
  *
  * Widget ranges and thresholds live in `widgets.toml` (see `lib/widgets.ts`),
- * so only link-level defaults remain here.
+ * and control values live in `lib/device.ts`; this holds link-level defaults
+ * and the Control panel's own selections.
  */
 export interface AppSettings {
   /** Baud rate pre-filled in the connect panel. */
   defaultBaud: number;
+  /** Last serial port selected in the Control panel. */
+  selectedPort: string;
+  /** Baud explicitly chosen in the Control panel; null follows `defaultBaud`. */
+  selectedBaud: number | null;
   /** Outbound wire format for master-generated query/command frames (editor builds). */
   wireFormat: WireFormat;
   /** Keep the Calibrate button loading until the MCU acknowledges the request. */
@@ -21,6 +26,8 @@ const STORAGE_KEY = "bias-controller.settings";
 
 const DEFAULTS: AppSettings = {
   defaultBaud: 115200,
+  selectedPort: "",
+  selectedBaud: null,
   wireFormat: "text",
   waitForCalibrationAck: true,
 };
@@ -43,11 +50,23 @@ function load(): AppSettings {
 
     const parsed = JSON.parse(raw) as {
       defaultBaud?: unknown;
+      selectedPort?: unknown;
+      selectedBaud?: unknown;
       wireFormat?: unknown;
       waitForCalibrationAck?: unknown;
     };
     if (typeof parsed.defaultBaud === "number") {
       base.defaultBaud = parsed.defaultBaud;
+    }
+    if (typeof parsed.selectedPort === "string") {
+      base.selectedPort = parsed.selectedPort;
+    }
+    if (
+      typeof parsed.selectedBaud === "number" &&
+      Number.isFinite(parsed.selectedBaud) &&
+      parsed.selectedBaud > 0
+    ) {
+      base.selectedBaud = Math.round(parsed.selectedBaud);
     }
     if (isWireFormat(parsed.wireFormat)) {
       base.wireFormat = parsed.wireFormat;

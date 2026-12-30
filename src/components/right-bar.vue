@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import ControlWidget from "./control-widget.vue";
 import {
   calibrate,
@@ -16,18 +16,33 @@ import { settings } from "../lib/settings";
 import { rxTotals } from "../lib/packets";
 import { widgetConfig } from "../lib/widgets";
 
-const selectedPort = ref("");
-const baud = ref(settings.defaultBaud);
+const baud = ref(settings.selectedBaud ?? settings.defaultBaud);
 const busy = ref(false);
 
-const canConnect = computed(() => selectedPort.value.length > 0);
+const canConnect = computed(() => settings.selectedPort.length > 0);
+
+// Follow `defaultBaud` until the user picks a baud rate in this panel (including
+// after "Reset app settings").
+watch([() => settings.defaultBaud, () => settings.selectedBaud], () => {
+  if (settings.selectedBaud === null) {
+    baud.value = settings.defaultBaud;
+  }
+});
+
+function onBaudInput(event: Event) {
+  const value = Number((event.target as HTMLInputElement).value);
+  settings.selectedBaud =
+    Number.isFinite(value) && value > 0 ? Math.round(value) : null;
+}
 
 onMounted(async () => {
   await refreshPorts();
-  if (!selectedPort.value && ports.value.length > 0) {
-    selectedPort.value = ports.value[0].name;
+  if (!settings.selectedPort && ports.value.length > 0) {
+    settings.selectedPort = ports.value[0].name;
   }
-  baud.value = status.baud || settings.defaultBaud;
+  if (settings.selectedBaud === null) {
+    baud.value = status.connected ? status.baud : settings.defaultBaud;
+  }
 });
 
 async function toggleConnection() {
@@ -36,7 +51,7 @@ async function toggleConnection() {
     if (status.connected) {
       await disconnect();
     } else {
-      await connect(selectedPort.value, Number(baud.value));
+      await connect(settings.selectedPort, Number(baud.value));
     }
   } catch {
     // Error is surfaced through `uiError`.
@@ -47,8 +62,8 @@ async function toggleConnection() {
 
 async function rescan() {
   await refreshPorts();
-  if (!selectedPort.value && ports.value.length > 0) {
-    selectedPort.value = ports.value[0].name;
+  if (!settings.selectedPort && ports.value.length > 0) {
+    settings.selectedPort = ports.value[0].name;
   }
 }
 
@@ -80,7 +95,7 @@ const fieldClass =
       </div>
 
       <select
-        v-model="selectedPort"
+        v-model="settings.selectedPort"
         :disabled="status.connected"
         :class="fieldClass"
       >
@@ -97,6 +112,7 @@ const fieldClass =
           :disabled="status.connected"
           :class="fieldClass"
           aria-label="Baud rate"
+          @input="onBaudInput"
         />
         <button
           class="shrink-0 rounded-lg px-4 py-2 text-sm font-semibold text-white transition disabled:opacity-40"

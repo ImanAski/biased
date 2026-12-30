@@ -123,7 +123,7 @@ different transforms.
 
 ### Controls
 
-Controls update the command snapshot that is sent when the user clicks **Send command**. Set `sendOnChange = true` on a control to send that snapshot automatically whenever its value changes.
+Controls update the command snapshot that is sent when the user clicks **Send command**. Set `sendOnChange = true` on a control to send that snapshot automatically whenever its value changes. Control values and the Control panel's port/baud selection are saved locally on change and restored on the next launch (the restored snapshot is also pushed to the backend at startup).
 
 ```toml
 [[controls]]
@@ -170,6 +170,7 @@ In a customer build:
 - the app refuses to load another layout even if the command is called
   directly;
 - the Packet Lab page and its packet commands are unavailable;
+- the webview's right-click context menu and other secondary-click actions are disabled;
 - the status is shown as **configuration locked** in the side bar and Settings.
 
 The layout is validated before export, so a broken file cannot be shipped. The
